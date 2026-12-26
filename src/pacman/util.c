@@ -53,6 +53,9 @@ struct table_cell_t {
 	char *label;
 	size_t len;
 	int mode;
+	/* part of the label to highlight, from this byte to the end */
+	const char *highlight;
+	size_t highlight_start;
 };
 
 enum {
@@ -500,15 +503,23 @@ static size_t string_length(const char *s)
 	return len;
 }
 
-static void add_table_cell(alpm_list_t **row, char *label, int mode)
+static void add_highlighted_table_cell(alpm_list_t **row, char *label, int mode,
+		const char *highlight, size_t highlight_start)
 {
 	struct table_cell_t *cell = malloc(sizeof(struct table_cell_t));
 
 	cell->label = label;
 	cell->mode = mode;
 	cell->len = string_length(label);
+	cell->highlight = highlight;
+	cell->highlight_start = highlight_start;
 
 	*row = alpm_list_add(*row, cell);
+}
+
+static void add_table_cell(alpm_list_t **row, char *label, int mode)
+{
+	add_highlighted_table_cell(row, label, mode, NULL, 0);
 }
 
 static void table_free_cell(void *ptr)
@@ -594,6 +605,14 @@ static void table_print_line(const alpm_list_t *line, short col_padding,
 
 		if(cell->mode & CELL_TITLE) {
 			printf("%s%*s%s", config->colstr.title, cell_width, str, config->colstr.nocolor);
+		} else if(cell->highlight) {
+			/* escape codes must not count towards the cell width */
+			int padding = (int)widths[i] - (int)string_length(str);
+			int right_align = cell->mode & CELL_RIGHT_ALIGN;
+			printf("%*s%.*s%s%s%s%*s", right_align ? padding : 0, "",
+					(int)cell->highlight_start, str, cell->highlight,
+					str + cell->highlight_start, config->colstr.nocolor,
+					right_align ? 0 : padding, "");
 		} else {
 			printf("%*s", cell_width, str);
 		}
@@ -897,10 +916,32 @@ static alpm_list_t *create_verbose_header(size_t count)
 	return ret;
 }
 
+/* returns the start of the first version component that differs, so that
+ * 7.1.2.38-1 and 7.1.2.39-1 differ from "38-1" and "39-1" on */
+static size_t version_diff_start(const char *oldver, const char *newver)
+{
+	size_t i = 0;
+
+	while(oldver[i] && oldver[i] == newver[i]) {
+		i++;
+	}
+	if(oldver[i] == newver[i]) {
+		/* same version, nothing to highlight */
+		return i;
+	}
+	while(i > 0 && isalnum((unsigned char)oldver[i - 1])) {
+		i--;
+	}
+	return i;
+}
+
 /* returns package info as list of strings */
 static alpm_list_t *create_verbose_row(pm_target_t *target)
 {
 	char *str;
+	const char *oldver, *newver, *slash;
+	const char *oldcolor = NULL, *newcolor = NULL;
+	size_t diff = 0;
 	off_t size = 0;
 	double human_size;
 	const char *label;
@@ -917,16 +958,23 @@ static alpm_list_t *create_verbose_row(pm_target_t *target)
 	} else {
 		pm_asprintf(&str, "%s", alpm_pkg_get_name(target->remove));
 	}
-	add_table_cell(&ret, str, CELL_NORMAL | CELL_FREE);
+	slash = strrchr(str, '/');
+	add_highlighted_table_cell(&ret, str, CELL_NORMAL | CELL_FREE,
+			config->colstr.title, slash ? (size_t)(slash - str) + 1 : 0);
 
 	/* old and new versions */
-	pm_asprintf(&str, "%s",
-			target->remove != NULL ? alpm_pkg_get_version(target->remove) : "");
-	add_table_cell(&ret, str, CELL_NORMAL | CELL_FREE);
+	oldver = target->remove ? alpm_pkg_get_version(target->remove) : "";
+	newver = target->install ? alpm_pkg_get_version(target->install) : "";
+	if(target->remove && target->install) {
+		diff = version_diff_start(oldver, newver);
+		oldcolor = config->colstr.err;
+		newcolor = config->colstr.version;
+	}
+	pm_asprintf(&str, "%s", oldver);
+	add_highlighted_table_cell(&ret, str, CELL_NORMAL | CELL_FREE, oldcolor, diff);
 
-	pm_asprintf(&str, "%s",
-			target->install != NULL ? alpm_pkg_get_version(target->install) : "");
-	add_table_cell(&ret, str, CELL_NORMAL | CELL_FREE);
+	pm_asprintf(&str, "%s", newver);
+	add_highlighted_table_cell(&ret, str, CELL_NORMAL | CELL_FREE, newcolor, diff);
 
 	/* and size */
 	size -= target->remove ? alpm_pkg_get_isize(target->remove) : 0;
