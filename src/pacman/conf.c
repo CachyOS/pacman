@@ -146,6 +146,7 @@ int config_free(config_t *oldconfig)
 	FREELIST(oldconfig->ignoregrp);
 	FREELIST(oldconfig->assumeinstalled);
 	FREELIST(oldconfig->noupgrade);
+	FREELIST(oldconfig->highlightpkg);
 	FREELIST(oldconfig->noextract);
 	FREELIST(oldconfig->overwrite_files);
 	free(oldconfig->configfile);
@@ -659,6 +660,8 @@ static int _parse_options(const char *key, char *value,
 			setrepeatingoption(value, "IgnorePkg", &(config->ignorepkg));
 		} else if(strcmp(key, "IgnoreGroup") == 0) {
 			setrepeatingoption(value, "IgnoreGroup", &(config->ignoregrp));
+		} else if(strcmp(key, "HighlightPkg") == 0) {
+			setrepeatingoption(value, "HighlightPkg", &(config->highlightpkg));
 		} else if(strcmp(key, "HoldPkg") == 0) {
 			setrepeatingoption(value, "HoldPkg", &(config->holdpkg));
 		} else if(strcmp(key, "CacheDir") == 0) {

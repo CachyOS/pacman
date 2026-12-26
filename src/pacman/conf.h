@@ -127,6 +127,7 @@ typedef struct __config_t {
 	alpm_list_t *ignoregrp;
 	alpm_list_t *assumeinstalled;
 	alpm_list_t *noupgrade;
+	alpm_list_t *highlightpkg;
 	alpm_list_t *noextract;
 	alpm_list_t *overwrite_files;
 	char *xfercommand;

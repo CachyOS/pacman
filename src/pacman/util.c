@@ -29,6 +29,7 @@
 #include <stdint.h> /* intmax_t */
 #include <string.h>
 #include <errno.h>
+#include <fnmatch.h>
 #include <dirent.h>
 #include <unistd.h>
 #include <limits.h>
@@ -935,12 +936,18 @@ static size_t version_diff_start(const char *oldver, const char *newver)
 	return i;
 }
 
+static int fnmatch_cmp(const void *pattern, const void *string)
+{
+	return fnmatch(pattern, string, 0);
+}
+
 /* returns package info as list of strings */
 static alpm_list_t *create_verbose_row(pm_target_t *target)
 {
 	char *str;
 	const char *oldver, *newver, *slash;
 	const char *oldcolor = NULL, *newcolor = NULL;
+	const char *name;
 	size_t diff = 0;
 	off_t size = 0;
 	double human_size;
@@ -958,9 +965,16 @@ static alpm_list_t *create_verbose_row(pm_target_t *target)
 	} else {
 		pm_asprintf(&str, "%s", alpm_pkg_get_name(target->remove));
 	}
-	slash = strrchr(str, '/');
-	add_highlighted_table_cell(&ret, str, CELL_NORMAL | CELL_FREE,
-			config->colstr.title, slash ? (size_t)(slash - str) + 1 : 0);
+	name = alpm_pkg_get_name(target->install ? target->install : target->remove);
+	if(alpm_list_find(config->highlightpkg, name, fnmatch_cmp)) {
+		/* the whole cell, including the repository */
+		add_highlighted_table_cell(&ret, str, CELL_NORMAL | CELL_FREE,
+				config->colstr.warn, 0);
+	} else {
+		slash = strrchr(str, '/');
+		add_highlighted_table_cell(&ret, str, CELL_NORMAL | CELL_FREE,
+				config->colstr.title, slash ? (size_t)(slash - str) + 1 : 0);
+	}
 
 	/* old and new versions */
 	oldver = target->remove ? alpm_pkg_get_version(target->remove) : "";

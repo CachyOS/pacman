@@ -265,6 +265,7 @@ static void dump_config(void)
 	show_str("DownloadUser", config->sandboxuser);
 
 	show_list_str("HoldPkg", config->holdpkg);
+	show_list_str("HighlightPkg", config->highlightpkg);
 	show_list_str("IgnorePkg", config->ignorepkg);
 	show_list_str("IgnoreGroup", config->ignoregrp);
 	show_list_str("NoUpgrade", config->noupgrade);
@@ -371,6 +372,8 @@ static int list_directives(void)
 
 		} else if(strcasecmp(i->data, "HoldPkg") == 0) {
 			show_list_str("HoldPkg", config->holdpkg);
+		} else if(strcasecmp(i->data, "HighlightPkg") == 0) {
+			show_list_str("HighlightPkg", config->highlightpkg);
 		} else if(strcasecmp(i->data, "IgnorePkg") == 0) {
 			show_list_str("IgnorePkg", config->ignorepkg);
 		} else if(strcasecmp(i->data, "IgnoreGroup") == 0) {
