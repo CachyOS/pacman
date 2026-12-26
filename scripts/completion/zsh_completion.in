@@ -506,6 +506,7 @@ _pacman_conf_general_directives=(
 	'HoldPkg'
 	'IgnorePkg'
 	'NoUpgrade'
+	'HighlightPkg'
 	'NoExtract'
 	'Architecture'
 	'XferCommand'

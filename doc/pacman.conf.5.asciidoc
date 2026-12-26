@@ -198,6 +198,11 @@ Options
 	Displays name, version and size of target packages formatted
 	as a table for upgrade, sync and remove operations.
 
+*HighlightPkg =* package ...::
+	Shows these packages in yellow in the list of packages to upgrade, sync, or
+	remove, for example to notice kernel updates. Only has an effect if color is
+	enabled. Shell-style glob patterns are allowed.
+
 *DisableDownloadTimeout*::
 	Disable defaults for low speed limit and timeout on downloads. Use this
 	if you have issues downloading files with proxy and/or security gateway.
