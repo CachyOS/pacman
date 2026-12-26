@@ -941,6 +941,11 @@ static int fnmatch_cmp(const void *pattern, const void *string)
 	return fnmatch(pattern, string, 0);
 }
 
+static int is_highlighted(const char *pkgname)
+{
+	return alpm_list_find(config->highlightpkg, pkgname, fnmatch_cmp) != NULL;
+}
+
 /* returns package info as list of strings */
 static alpm_list_t *create_verbose_row(pm_target_t *target)
 {
@@ -966,7 +971,7 @@ static alpm_list_t *create_verbose_row(pm_target_t *target)
 		pm_asprintf(&str, "%s", alpm_pkg_get_name(target->remove));
 	}
 	name = alpm_pkg_get_name(target->install ? target->install : target->remove);
-	if(alpm_list_find(config->highlightpkg, name, fnmatch_cmp)) {
+	if(is_highlighted(name)) {
 		/* the whole cell, including the repository */
 		add_highlighted_table_cell(&ret, str, CELL_NORMAL | CELL_FREE,
 				config->colstr.warn, 0);
@@ -1038,19 +1043,26 @@ static void _display_targets(alpm_list_t *targets, int verbose)
 	/* form data for both verbose and non-verbose display */
 	for(i = targets; i; i = alpm_list_next(i)) {
 		pm_target_t *target = i->data;
+		const char *name, *name_color = "", *name_nocolor = "";
 
 		if(verbose) {
 			rows = alpm_list_add(rows, create_verbose_row(target));
 		}
 
+		name = alpm_pkg_get_name(target->install ? target->install : target->remove);
+		if(is_highlighted(name)) {
+			name_color = config->colstr.warn;
+			name_nocolor = config->colstr.nocolor;
+		}
+
 		if(target->install) {
-			pm_asprintf(&str, "%s%s-%s%s", alpm_pkg_get_name(target->install), config->colstr.faint,
+			pm_asprintf(&str, "%s%s%s%s-%s%s", name_color, name, name_nocolor, config->colstr.faint,
 					alpm_pkg_get_version(target->install), config->colstr.nocolor);
 		} else if(isize == 0) {
-			pm_asprintf(&str, "%s%s-%s%s", alpm_pkg_get_name(target->remove), config->colstr.faint,
+			pm_asprintf(&str, "%s%s%s%s-%s%s", name_color, name, name_nocolor, config->colstr.faint,
 					alpm_pkg_get_version(target->remove), config->colstr.nocolor);
 		} else {
-			pm_asprintf(&str, "%s%s-%s %s[%s]%s", alpm_pkg_get_name(target->remove), config->colstr.faint,
+			pm_asprintf(&str, "%s%s%s%s-%s %s[%s]%s", name_color, name, name_nocolor, config->colstr.faint,
 					alpm_pkg_get_version(target->remove), config->colstr.nocolor, _("removal"), config->colstr.nocolor);
 		}
 		names = alpm_list_add(names, str);

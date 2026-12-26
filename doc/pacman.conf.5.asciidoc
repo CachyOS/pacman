@@ -199,9 +199,9 @@ Options
 	as a table for upgrade, sync and remove operations.
 
 *HighlightPkg =* package ...::
-	Shows the repository and name of these packages in yellow in the table
-	enabled by `VerbosePkgLists`, for example to notice kernel updates. Only has
-	an effect if color is enabled. Shell-style glob patterns are allowed.
+	Shows these packages in yellow in the list of packages to upgrade, sync, or
+	remove, for example to notice kernel updates. Only has an effect if color is
+	enabled. Shell-style glob patterns are allowed.
 
 *DisableDownloadTimeout*::
 	Disable defaults for low speed limit and timeout on downloads. Use this
