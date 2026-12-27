@@ -289,14 +289,9 @@ pub fn get_compression_command(db_extension: &str, makepkgconf_path: Option<&str
 
 pub fn get_pkg_files(pkgpath: &str) -> Vec<String> {
     let mut file_list = crate::pkginfo::list_archive(pkgpath);
-    file_list.sort();
-
-    use std::collections::HashSet;
-    let mut sorted_files =
-        file_list.into_iter().collect::<HashSet<String>>().into_iter().collect::<Vec<String>>();
-    sorted_files.sort();
-
-    sorted_files
+    file_list.sort_unstable();
+    file_list.dedup();
+    file_list
 }
 
 pub fn create_db_desc_entry(
