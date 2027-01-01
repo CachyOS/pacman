@@ -9,10 +9,12 @@ use fern::colors::{Color, ColoredLevelConfig};
 use lazy_static::lazy_static;
 use path_absolutize::*;
 use rayon::prelude::*;
-use signal_hook::consts::{SIGABRT, SIGINT, SIGTERM};
+use signal_hook::consts::{SIGABRT, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 use std::collections::HashMap;
-use std::path::Path;
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{env, fs, str};
@@ -20,18 +22,6 @@ use std::{env, fs, str};
 macro_rules! handle_signal {
     ($is_signaled:expr) => {
         if $is_signaled.load(Ordering::Relaxed) {
-            return;
-        }
-    };
-}
-
-macro_rules! handle_signal_ext {
-    // If a signal was received, wait for the signal handler thread to finish and clean up resources
-    // before exiting
-    ($is_signaled:expr,$sig_handle:expr) => {
-        if $is_signaled.load(Ordering::SeqCst) {
-            $sig_handle.join().unwrap();
-            clean_up();
             return;
         }
     };
@@ -65,6 +55,7 @@ fn print_usage(cmd_line: &str) {
         println!("Please move along, there is nothing to see here.");
         return;
     }
+    println!("  -w, --wait-for-lock  wait until the database lock is available");
     println!("  --use-new-db-format      use new DB format");
     println!("  --nocolor         turn off color in output");
     println!("  -q, --quiet       minimize output");
@@ -474,6 +465,44 @@ fn db_write_entry_nf(
     true
 }
 
+struct DatabaseLock {
+    path: PathBuf,
+    file: fs::File,
+}
+
+impl Drop for DatabaseLock {
+    fn drop(&mut self) {
+        // Do not remove a replacement lock if ours was unlinked while we worked.
+        if let (Ok(ours), Ok(current)) = (self.file.metadata(), self.path.symlink_metadata())
+            && (ours.dev(), ours.ino()) == (current.dev(), current.ino())
+            && let Err(err) = fs::remove_file(&self.path)
+        {
+            log::error!("Failed to remove lockfile '{}': {err}", self.path.display());
+        }
+    }
+}
+
+fn acquire_db_lock(path: &Path, wait: bool, is_signaled: &AtomicBool) -> io::Result<DatabaseLock> {
+    while !is_signaled.load(Ordering::SeqCst) {
+        match fs::File::create_new(path) {
+            Ok(file) => {
+                let mut lock = DatabaseLock { path: path.to_owned(), file };
+                writeln!(lock.file, "{}", std::process::id())?;
+                return Ok(lock);
+            },
+            Err(err) if wait && err.kind() == io::ErrorKind::AlreadyExists => {
+                log::warn!(
+                    "Failed to acquire lockfile: {}. Retrying in 3 seconds.",
+                    path.display()
+                );
+                std::thread::park_timeout(std::time::Duration::from_secs(3));
+            },
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::ErrorKind::Interrupted.into())
+}
+
 fn prepare_repo_db(cmd_line: &str, argstruct: &Arc<parse_args::ArgStruct>) -> bool {
     if argstruct.use_new_db_format {
         if !prepare_repo_db_nf(cmd_line, argstruct).expect("Failed to prepare db") {
@@ -638,7 +667,7 @@ fn create_needed_repo_db_nf(cmd_line: &str) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-fn rotate_db(argstruct: &Arc<parse_args::ArgStruct>, is_signaled: &Arc<AtomicBool>) {
+fn rotate_db(argstruct: &Arc<parse_args::ArgStruct>) {
     let saved_dir = env::current_dir().unwrap_or("".into());
     {
         let dirname = Path::new(argstruct.lockfile.as_ref().unwrap())
@@ -649,7 +678,7 @@ fn rotate_db(argstruct: &Arc<parse_args::ArgStruct>, is_signaled: &Arc<AtomicBoo
 
     let repos = ["db", "files"];
     repos.into_par_iter().for_each(|repo| {
-        handle_signal!(is_signaled);
+        // Once rotation starts, finish both archives before releasing the lock.
         let dirname = Path::new(argstruct.lockfile.as_ref().unwrap())
             .parent()
             .expect("Failed to get parent path");
@@ -932,28 +961,21 @@ fn main() {
     let signal_clone = Arc::clone(&is_signaled);
 
     // Set up signal handlers
-    let signals = Signals::new([SIGINT, SIGTERM, SIGABRT]);
+    let signals = Signals::new([SIGINT, SIGTERM, SIGABRT, SIGHUP, SIGQUIT]);
     if signals.is_err() {
         log::error!("can't set signal handler: {:?}", signals);
         clean_up();
         std::process::exit(1);
     }
     let mut signals = signals.unwrap();
-    let sig_handle = std::thread::spawn(move || {
-        for signal in signals.forever() {
-            // Set the atomic boolean to true if a signal is received
+    // Wake a waiting writer, but let the main thread finish any active file
+    // operations before releasing the lock and removing the staging directory.
+    let main_thread = std::thread::current();
+    std::thread::spawn(move || {
+        if let Some(signal) = signals.forever().next() {
             signal_clone.store(true, Ordering::SeqCst);
-
-            if signal == SIGTERM {
-                exit_term_callback("SIGTERM signal caught. Exiting...");
-                return;
-            } else if signal == SIGINT {
-                exit_term_callback("Aborted by user! Exiting...");
-                return;
-            }
-
-            clean_up();
-            std::process::exit(0);
+            main_thread.unpark();
+            log::error!("Caught signal {signal}. Exiting...");
         }
     });
 
@@ -1002,17 +1024,38 @@ fn main() {
         std::process::exit(1);
     }
 
+    let status = update_repo(&cmd_line, &pos_args.unwrap()[1..], arg_struct, is_signaled);
+    clean_up();
+    std::process::exit(status);
+}
+
+fn update_repo(
+    cmd_line: &str,
+    packages: &[String],
+    arg_struct: parse_args::ArgStruct,
+    is_signaled: Arc<AtomicBool>,
+) -> i32 {
+    let lockfile = Path::new(arg_struct.lockfile.as_ref().unwrap());
+    if !lockfile.parent().unwrap().is_dir() {
+        log::error!("Repository directory does not exist for '{}'.", lockfile.display());
+        return 1;
+    }
+    let _lock = match acquire_db_lock(lockfile, arg_struct.wait_for_lock, &is_signaled) {
+        Ok(lock) => lock,
+        Err(err) => {
+            log::error!("Failed to acquire lockfile '{}': {err}", lockfile.display());
+            return if is_signaled.load(Ordering::SeqCst) { 1 } else { 2 };
+        },
+    };
+
     // Prepare DB
     let arg_struct = Arc::new(arg_struct);
-    if !prepare_repo_db(&cmd_line, &arg_struct) {
-        clean_up();
-        std::process::exit(1);
+    if !prepare_repo_db(cmd_line, &arg_struct) {
+        return 1;
     }
 
-    let pos_args = pos_args.unwrap().get(1..);
-
     let is_remove = cmd_line == "repo-remove";
-    let groups = group_args_by_pkgname(pos_args.unwrap(), is_remove);
+    let groups = group_args_by_pkgname(packages, is_remove);
 
     let is_fail = AtomicBool::new(false);
     let mut is_db_modified = AtomicBool::new(false);
@@ -1022,8 +1065,7 @@ fn main() {
         let db_connections = database_sqlite::make_db_connections(&G_TMPWORKINGDIR.lock().unwrap());
         if let Err(err) = db_connections {
             log::error!("Sqlite error: {:?}", err);
-            clean_up();
-            std::process::exit(1);
+            return 1;
         }
 
         let db_connections = db_connections.unwrap();
@@ -1052,46 +1094,28 @@ fn main() {
             }
         });
     }
-    handle_signal_ext!(is_signaled, sig_handle);
+    if is_signaled.load(Ordering::SeqCst) {
+        return 1;
+    }
 
     // if the whole operation was a success, re-zip and rotate databases
     if is_fail.load(Ordering::Acquire) {
         log::error!("Package database was not modified due to errors.");
-        clean_up();
-        std::process::exit(1);
+        return 1;
     }
 
     // if the whole operation was a success, re-zip and rotate databases
     if !is_db_modified.load(Ordering::Acquire) {
         log::error!("No changes made to package database.");
-        clean_up();
-        std::process::exit(0);
+        return 0;
     }
-    handle_signal_ext!(is_signaled, sig_handle);
 
     log::info!("Creating updated database file '{}'", arg_struct.repo_db_file.as_ref().unwrap());
-    if !create_db(&arg_struct, &is_signaled) {
-        clean_up();
-        std::process::exit(1);
+    if !create_db(&arg_struct, &is_signaled) || is_signaled.load(Ordering::SeqCst) {
+        return 1;
     }
-    rotate_db(&arg_struct, &is_signaled);
-
-    handle_signal_ext!(is_signaled, sig_handle);
-
-    // log::info!("argstruct: {:?}\n", arg_struct);
-    // log::info!("pos_args: {:?}\n", pos_args);
-    //
-    // let pkg_info = pkginfo::PkgInfo::from_file("../.PKGINFO");
-    // let pkgpath = "firefox-developer-edition-116.0b8-1.1-x86_64.pkg.tar.zst";
-    // let pkg_info = pkginfo::PkgInfo::from_archive(pkgpath);
-    // log::info!("pkginfo: {:?}", pkg_info);
-    clean_up();
-}
-
-fn exit_term_callback(err_msg: &str) {
-    log::error!("{}", err_msg);
-    clean_up();
-    std::process::exit(1);
+    rotate_db(&arg_struct);
+    i32::from(is_signaled.load(Ordering::SeqCst))
 }
 
 fn clean_up() {

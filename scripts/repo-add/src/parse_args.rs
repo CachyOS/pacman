@@ -6,7 +6,7 @@ pub struct ArgStruct {
     pub sign: bool,
     pub key: bool,
     pub verify: bool,
-    pub clean_lock: bool,
+    pub wait_for_lock: bool,
     pub use_colors: bool,
     pub prevent_downgrade: bool,
     pub include_sigs: bool,
@@ -28,7 +28,7 @@ impl ArgStruct {
             sign: false,
             key: false,
             verify: false,
-            clean_lock: false,
+            wait_for_lock: false,
             use_colors: true,
             prevent_downgrade: false,
             include_sigs: false,
@@ -56,6 +56,8 @@ pub fn parse_args(pargs: &mut Vec<String>) -> (Option<&[String]>, ArgStruct) {
             argstruct.only_add_new = true;
         } else if argument == "--remove" || argument == "-R" {
             argstruct.rm_existing = true;
+        } else if argument == "--wait-for-lock" || argument == "-w" {
+            argstruct.wait_for_lock = true;
         } else if argument == "--nocolor" {
             argstruct.use_colors = false;
         } else if argument == "--sign" || argument == "-s" {
@@ -90,6 +92,22 @@ pub fn parse_args(pargs: &mut Vec<String>) -> (Option<&[String]>, ArgStruct) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wait_for_lock() {
+        for flag in ["-w", "--wait-for-lock"] {
+            let mut args =
+                vec!["repo-add".to_owned(), "core.db.tar.zst".to_owned(), flag.to_owned()];
+            let (pos, options) = super::parse_args(&mut args);
+            assert_eq!(pos.unwrap(), ["core.db.tar.zst"]);
+            assert!(options.wait_for_lock);
+        }
+
+        let mut args = vec!["repo-remove".to_owned(), "--".to_owned(), "-w".to_owned()];
+        let (pos, options) = super::parse_args(&mut args);
+        assert_eq!(pos.unwrap(), ["-w"]);
+        assert!(!options.wait_for_lock);
+    }
+
     #[test]
     fn sign_after_pos() {
         let mut args: Vec<String> = vec![
