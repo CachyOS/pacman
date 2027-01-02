@@ -434,11 +434,26 @@ static void curl_set_handle_opts(CURL *curl, struct dload_payload *payload)
 	}
 }
 
+/* The server is already a URL. Only the filename is a raw path component. */
+static char *curl_mirror_url(CURL *curl, const char *server, const char *filename)
+{
+	char *url, *escaped = curl_easy_escape(curl, filename, 0);
+	size_t len;
+
+	if(!escaped) {
+		return NULL;
+	}
+	len = strlen(server) + strlen(escaped) + 2;
+	MALLOC(url, len, curl_free(escaped); return NULL);
+	snprintf(url, len, "%s/%s", server, escaped);
+	curl_free(escaped);
+	return url;
+}
+
 /* Return 0 if retry was successful, -1 otherwise */
 static int curl_retry_next_server(CURLM *curlm, CURL *curl, struct dload_payload *payload)
 {
 	const char *server = NULL;
-	size_t len;
 	struct stat st;
 	alpm_handle_t *handle = payload->handle;
 
@@ -450,9 +465,10 @@ static int curl_retry_next_server(CURLM *curlm, CURL *curl, struct dload_payload
 
 	/* regenerate a new fileurl */
 	FREE(payload->fileurl);
-	len = strlen(server) + strlen(payload->filepath) + 2;
-	MALLOC(payload->fileurl, len, RET_ERR(handle, ALPM_ERR_MEMORY, -1));
-	snprintf(payload->fileurl, len, "%s/%s", server, payload->filepath);
+	payload->fileurl = curl_mirror_url(curl, server, payload->filepath);
+	if(!payload->fileurl) {
+		RET_ERR(handle, ALPM_ERR_MEMORY, -1);
+	}
 	_alpm_log(handle, ALPM_LOG_DEBUG,
 			"%s: retrying from %s\n",
 			payload->remote_name, payload->fileurl);
@@ -751,7 +767,6 @@ cleanup:
 static int curl_add_payload(alpm_handle_t *handle, CURLM *curlm,
 		struct dload_payload *payload)
 {
-	size_t len;
 	CURL *curl = NULL;
 	char hostname[HOSTNAME_SIZE];
 	int ret = -1;
@@ -769,9 +784,10 @@ static int curl_add_payload(alpm_handle_t *handle, CURLM *curlm,
 		ASSERT(server, GOTO_ERR(handle, ALPM_ERR_SERVER_NONE, cleanup));
 		ASSERT(payload->filepath, GOTO_ERR(handle, ALPM_ERR_WRONG_ARGS, cleanup));
 
-		len = strlen(server) + strlen(payload->filepath) + 2;
-		MALLOC(payload->fileurl, len, GOTO_ERR(handle, ALPM_ERR_MEMORY, cleanup));
-		snprintf(payload->fileurl, len, "%s/%s", server, payload->filepath);
+		payload->fileurl = curl_mirror_url(curl, server, payload->filepath);
+		if(!payload->fileurl) {
+			GOTO_ERR(handle, ALPM_ERR_MEMORY, cleanup);
+		}
 	}
 
 	payload->tempfile_openmode = "wb";
